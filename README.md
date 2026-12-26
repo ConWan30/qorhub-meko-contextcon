@@ -1,6 +1,6 @@
 # QorHub × Meko — Fail-Closed Multi-Agent Audit & Handoff Memory
 
-**ContextCon 2027 Hackathon Entry**
+**ContextCon 2027 Hackathon Entry** · **Live Demo:** https://qorhub-meko-contextcon-camvy.sprites.app
 
 Multi-agent software workflows fail in subtle ways when agents rely on unsigned chat text or ad-hoc shared memory: a forged `PASS` note can sneak past a release check, a builder can self-sign its own review, or a team can forget a security advisory recorded in a previous session.
 
@@ -47,8 +47,13 @@ Works over Meko Cloud MCP (`https://mcp.mekodata.ai/mcp`, JSON-RPC 2.0 over Stre
 
 ## Cryptographic Receipt Layer
 
-- Automatically detects a local `qorhub` CLI binary (`QORHUB_BIN` or `PATH`) for `ml-dsa-65` receipts when installed.
-- Includes a real cryptographic **Ed25519** fallback (`ed25519-fallback` via Python `cryptography`) with canonical JSON SHA-256 hashing so any judge can run offline signature checks immediately with zero native build requirements.
+- **Default (Post-Quantum FIPS 204 ML-DSA-65):** Uses the native `qorhub` CLI (`ML-DSA-65 (FIPS 204 via qorhub)`, 1952-byte public keys, 3309-byte signatures, built on the same `fips204` crate used in [ConWan30/qorhub](https://github.com/ConWan30/qorhub/releases/tag/v2.0.0-rc.2)). Auto-detected via `QORHUB_BIN`, `PATH`, `/usr/local/bin/qorhub`, or `~/.local/bin/qorhub`.
+- Build and install the native `qorhub` ML-DSA-65 binary locally in ~5 seconds:
+  ```bash
+  cd tools/qorhub-mldsa-cli && cargo build --release
+  cp target/release/qorhub ~/.local/bin/qorhub
+  ```
+- **Fallback (Ed25519):** If no `qorhub` binary is installed, automatically falls back to real cryptographic Ed25519 (`ed25519-fallback` via Python `cryptography`) with canonical JSON SHA-256 hashing so any judge can run offline signature checks immediately.
 - Ephemeral seat keypairs for `qor-builder`, `qor-reviewer`, and `qor-gate` are generated at runtime and never committed.
 
 ## Quick Start
