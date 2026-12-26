@@ -489,8 +489,10 @@ class ReleaseGateAgent:
                     )
 
         # 3. Distinct signers (block self-signing)
-        b_pub = ((builder_env or {}).get("signature") or {}).get("public_key_hex")
-        r_pub = ((reviewer_env or {}).get("signature") or {}).get("public_key_hex")
+        b_sig = (builder_env or {}).get("signature") or {}
+        r_sig = (reviewer_env or {}).get("signature") or {}
+        b_pub = b_sig.get("key_thumbprint") or b_sig.get("public_key_b64") or b_sig.get("public_key_hex")
+        r_pub = r_sig.get("key_thumbprint") or r_sig.get("public_key_b64") or r_sig.get("public_key_hex")
         if b_pub and r_pub and b_pub != r_pub:
             checks.append(
                 GateCheckResult(

@@ -56,6 +56,7 @@ def create_app(force_mock: bool = False) -> FastAPI:
         return {
             "status": "ok",
             "mode": mode,
+            "meko_connected": mode == "meko-cloud",
             "mcp_url": settings.meko_mcp_url if mode == "meko-cloud" else "mock://meko-local",
             "datapack_id": settings.meko_datapack_id,
             "algorithm": receipts.algorithm_label,
