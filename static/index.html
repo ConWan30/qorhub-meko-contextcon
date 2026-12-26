@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QorHub x Meko — Fail-Closed Multi-Agent Audit &amp; Handoff Memory</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">QM</div>
+        <div>
+          <h1>QorHub &times; Meko</h1>
+          <p class="subtitle">Fail-Closed Multi-Agent Audit &amp; Handoff Memory</p>
+        </div>
+      </div>
+      <div class="meta-pills" id="health-pills">
+        <span class="pill pill-neutral" id="pill-mode">Connecting...</span>
+        <span class="pill pill-violet" id="pill-datapack">Datapack: ...</span>
+        <span class="pill pill-neutral" id="pill-algo">Signing: ...</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container main-grid">
+    <section class="card hero-card">
+      <div class="hero-copy">
+        <h2>Zero-IPC Multi-Agent Governance over Shared Meko Memory</h2>
+        <p>
+          Three independent agents — <strong>qor-builder</strong>, <strong>qor-reviewer</strong>, and
+          <strong>qor-gate</strong> — coordinate exclusively through a shared Meko datapack using
+          <code>memory_add</code>, <code>memory_search</code>, <code>context_search</code>,
+          <code>artifact_put</code>, and <code>artifact_get</code>. Every handoff is bound to a
+          cryptographically signed <code>qor-receipt/v0</code> artifact, and the Release Gate enforces
+          five fail-closed checks before allowing promotion.
+        </p>
+      </div>
+      <div class="scenario-grid" id="scenario-grid"></div>
+    </section>
+
+    <section class="card result-card" id="result-section" hidden>
+      <div class="result-header">
+        <div>
+          <span class="eyebrow" id="result-scenario-id">SCENARIO</span>
+          <h2 id="result-title">Run Result</h2>
+          <p class="muted" id="result-summary"></p>
+        </div>
+        <div class="decision-box" id="decision-box">
+          <span class="decision-label">GATE DECISION</span>
+          <span class="decision-value" id="decision-value">—</span>
+        </div>
+      </div>
+
+      <div class="run-meta-bar" id="run-meta-bar"></div>
+
+      <div class="split-layout">
+        <div class="panel">
+          <h3>Agent Swimlanes (Meko Datapack Coordination)</h3>
+          <div class="swimlanes" id="swimlanes"></div>
+        </div>
+        <div class="panel">
+          <h3>5 Fail-Closed Release Gate Checks</h3>
+          <div class="checks-list" id="checks-list"></div>
+        </div>
+      </div>
+
+      <div class="inspector">
+        <div class="inspector-header">
+          <h3>Raw Signed Receipt &amp; Meko MCP Trace Inspector</h3>
+          <div class="tabs" id="inspector-tabs">
+            <button class="tab active" data-tab="builder">Builder Receipt</button>
+            <button class="tab" data-tab="reviewer">Reviewer Receipt</button>
+            <button class="tab" data-tab="gate">Gate Receipt</button>
+            <button class="tab" data-tab="trace">Meko MCP Trace</button>
+          </div>
+        </div>
+        <pre class="code-viewer" id="inspector-content"></pre>
+      </div>
+    </section>
+
+    <section class="card memories-card">
+      <div class="memories-header">
+        <div>
+          <h2>Meko Datapack Memory Inspector</h2>
+          <p class="muted">Query persisted memories directly from the Meko datapack via <code>memory_get_all</code> and <code>memory_search</code>.</p>
+        </div>
+        <form class="search-form" id="memory-search-form">
+          <input type="text" id="memory-query" placeholder="Search Meko memories (e.g. REVOKED, commit SHA)..." />
+          <select id="memory-agent-filter">
+            <option value="">All Agents</option>
+            <option value="qor-builder">qor-builder</option>
+            <option value="qor-reviewer">qor-reviewer</option>
+            <option value="qor-gate">qor-gate</option>
+          </select>
+          <button type="submit" class="btn btn-primary">Query Meko</button>
+          <button type="button" class="btn btn-secondary" id="btn-refresh-memories">Refresh All</button>
+        </form>
+      </div>
+      <div class="memories-list" id="memories-list">
+        <p class="muted">Loading datapack memories...</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container">
+      <span>QorHub &times; Meko · ContextCon 2027 · Apache-2.0</span>
+      <span>Cryptographically signed receipts over Meko Cloud MCP</span>
+    </div>
+  </footer>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
