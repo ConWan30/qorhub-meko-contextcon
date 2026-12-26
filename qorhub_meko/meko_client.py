@@ -8,6 +8,7 @@ import json
 import time
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -114,10 +115,9 @@ class MekoMCPClient:
             {
                 "protocolVersion": "2025-03-26",
                 "capabilities": {},
-                "clientInfo": {"name": "qorhub-meko-audit", "version": "0.1.0"},
+                "clientInfo": {"name": "qorhub-meko-audit", "version": "0.2.0"},
             },
         )
-        # Streamable HTTP initialized notification
         try:
             self._http.post(
                 self.mcp_url,
@@ -232,6 +232,27 @@ class MekoMCPClient:
             trace_summary={"text_preview": text[:90]},
         )
 
+    def memory_promote(
+        self,
+        memory_ids: list[str],
+        conversation_id: str,
+        *,
+        agent_id: str | None = None,
+        datapack_id: str | None = None,
+    ) -> dict[str, Any]:
+        args: dict[str, Any] = {
+            "memory_ids": memory_ids,
+            "conversation_id": conversation_id,
+            "datapack_id": datapack_id or self.datapack_id,
+        }
+        if agent_id:
+            args["agent_id"] = agent_id
+        return self.call_tool(
+            "memory_promote",
+            args,
+            trace_summary={"promoted_count": len(memory_ids)},
+        )
+
     def memory_search(
         self,
         query: str,
@@ -263,6 +284,7 @@ class MekoMCPClient:
         conversation_id: str,
         *,
         agent_id: str | None = None,
+        promoted: bool | None = None,
         page: int = 1,
         page_size: int = 25,
         datapack_id: str | None = None,
@@ -275,6 +297,8 @@ class MekoMCPClient:
         }
         if agent_id:
             args["agent_id"] = agent_id
+        if promoted is not None:
+            args["promoted"] = promoted
         return self.call_tool("memory_get_all", args)
 
     def context_search(
@@ -301,6 +325,78 @@ class MekoMCPClient:
             args,
             trace_summary={"query": query[:80], "force_source": force_source},
         )
+
+    def knowledgebase_search(
+        self,
+        query: str,
+        conversation_id: str,
+        *,
+        agent_id: str | None = None,
+        limit: int = 4,
+        datapack_id: str | None = None,
+    ) -> dict[str, Any]:
+        args: dict[str, Any] = {
+            "query": query,
+            "conversation_id": conversation_id,
+            "datapack_id": datapack_id or self.datapack_id,
+            "limit": limit,
+        }
+        if agent_id:
+            args["agent_id"] = agent_id
+        return self.call_tool(
+            "knowledgebase_search",
+            args,
+            trace_summary={"query": query[:80]},
+        )
+
+    def knowledgebase_upload_document(
+        self,
+        filename: str,
+        content_bytes: bytes,
+        conversation_id: str,
+        *,
+        agent_id: str | None = None,
+        datapack_id: str | None = None,
+    ) -> dict[str, Any]:
+        digest = hashlib.sha256(content_bytes).hexdigest()
+        head_b64 = base64.b64encode(content_bytes[:3072]).decode("ascii")
+        args: dict[str, Any] = {
+            "filename": filename,
+            "size": len(content_bytes),
+            "content_hash": digest,
+            "content_head_base64": head_b64,
+            "conversation_id": conversation_id,
+            "datapack_id": datapack_id or self.datapack_id,
+        }
+        if agent_id:
+            args["agent_id"] = agent_id
+        init_res = self.call_tool("knowledgebase_upload_document", args, trace_summary={"filename": filename})
+        if isinstance(init_res, dict) and not init_res.get("already_uploaded") and init_res.get("url") and init_res.get("fields"):
+            s3_resp = self._http.post(
+                init_res["url"],
+                data=init_res["fields"],
+                files={"file": (filename, content_bytes, "text/markdown")},
+            )
+            if s3_resp.status_code >= 300:
+                raise MekoError(f"S3 presigned upload failed with HTTP {s3_resp.status_code}")
+        return init_res
+
+    def knowledgebase_document_status(
+        self,
+        document_key: str,
+        conversation_id: str,
+        *,
+        agent_id: str | None = None,
+        datapack_id: str | None = None,
+    ) -> dict[str, Any]:
+        args: dict[str, Any] = {
+            "document_key": document_key,
+            "conversation_id": conversation_id,
+            "datapack_id": datapack_id or self.datapack_id,
+        }
+        if agent_id:
+            args["agent_id"] = agent_id
+        return self.call_tool("knowledgebase_document_status", args)
 
     def artifact_put(
         self,
@@ -364,6 +460,27 @@ class MekoMCPClient:
         )
 
 
+def _load_local_policy_chunks() -> list[dict[str, Any]]:
+    policy_path = Path(__file__).resolve().parent.parent / "docs" / "qorhub-release-policy.md"
+    if not policy_path.is_file():
+        return []
+    raw = policy_path.read_text(encoding="utf-8")
+    sections = [s.strip() for s in raw.split("\n## ") if s.strip()]
+    chunks: list[dict[str, Any]] = []
+    for idx, sec in enumerate(sections):
+        header = sec.splitlines()[0].lstrip("# ").strip()
+        chunks.append(
+            {
+                "id": f"mock-kb-chunk-{idx + 1}",
+                "document_id": "mock-qorhub-release-policy-doc",
+                "chunk_text": f"Section: QorHub Fail-Closed Release Gate Policy (v1.0) > {header}\n\n{sec}",
+                "match_type": "semantic",
+                "rerank_score": 0.99,
+            }
+        )
+    return chunks
+
+
 class MockMekoClient:
     """Deterministic in-memory Meko MCP mock for offline CI and local judges without an API key."""
 
@@ -372,7 +489,9 @@ class MockMekoClient:
         self.mcp_url = "mock://meko-local"
         self.mode = "mock"
         self._memories: list[dict[str, Any]] = []
+        self._promoted_ids: set[str] = set()
         self._artifacts: dict[str, dict[str, Any]] = {}
+        self._kb_chunks: list[dict[str, Any]] = _load_local_policy_chunks()
         self.trace: list[MCPTraceEvent] = []
 
     def close(self) -> None:
@@ -382,7 +501,7 @@ class MockMekoClient:
         self.trace.clear()
 
     def initialize(self) -> dict[str, Any]:
-        return {"serverInfo": {"name": "Mock Meko MCP", "version": "offline-1.0"}}
+        return {"serverInfo": {"name": "Mock Meko MCP", "version": "offline-1.1"}}
 
     def _record(
         self,
@@ -433,11 +552,28 @@ class MockMekoClient:
             "conversation_id": conversation_id,
             "run_id": run_id or conversation_id,
             "metadata": dict(metadata or {}),
+            "promoted": False,
             "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
         self._memories.append(entry)
         self._record("memory_add", agent_id, {"memory_id": mid, "text_preview": text[:90]})
         return {"results": [{"id": mid, "memory": text, "event": "ADD"}]}
+
+    def memory_promote(
+        self,
+        memory_ids: list[str],
+        conversation_id: str,
+        *,
+        agent_id: str | None = None,
+        datapack_id: str | None = None,
+    ) -> dict[str, Any]:
+        for mid in memory_ids:
+            self._promoted_ids.add(mid)
+            for row in self._memories:
+                if row["id"] == mid:
+                    row["promoted"] = True
+        self._record("memory_promote", agent_id, {"promoted_count": len(memory_ids)})
+        return {"promoted": memory_ids, "count": len(memory_ids)}
 
     def memory_search(
         self,
@@ -468,11 +604,17 @@ class MockMekoClient:
         conversation_id: str,
         *,
         agent_id: str | None = None,
+        promoted: bool | None = None,
         page: int = 1,
         page_size: int = 25,
         datapack_id: str | None = None,
     ) -> dict[str, Any]:
-        rows = [r for r in self._memories if not agent_id or r["agent_id"] == agent_id]
+        rows = [
+            r
+            for r in self._memories
+            if (not agent_id or r["agent_id"] == agent_id)
+            and (promoted is None or bool(r.get("promoted")) == promoted)
+        ]
         rows = list(reversed(rows))
         start = (page - 1) * page_size
         slice_rows = rows[start : start + page_size]
@@ -492,6 +634,29 @@ class MockMekoClient:
         mem = self.memory_search(query, conversation_id, agent_id=agent_id, limit=limit)
         self._record("context_search", agent_id, {"query": query[:80], "count": len(mem["results"])})
         return {"memory": mem["results"], "results": mem["results"]}
+
+    def knowledgebase_search(
+        self,
+        query: str,
+        conversation_id: str,
+        *,
+        agent_id: str | None = None,
+        limit: int = 4,
+        datapack_id: str | None = None,
+    ) -> dict[str, Any]:
+        terms = [t.lower() for t in query.split() if len(t) >= 3]
+        scored: list[tuple[int, dict[str, Any]]] = []
+        for ch in self._kb_chunks:
+            hay = ch["chunk_text"].lower()
+            score = sum(1 for t in terms if t in hay)
+            scored.append((score, ch))
+        scored.sort(key=lambda item: item[0], reverse=True)
+        hits = [
+            dict(ch, rerank_score=round(min(0.999, 0.72 + 0.05 * sc), 4))
+            for sc, ch in scored[:limit]
+        ]
+        self._record("knowledgebase_search", agent_id, {"query": query[:80], "count": len(hits)})
+        return {"results": hits, "count": len(hits)}
 
     def artifact_put(
         self,

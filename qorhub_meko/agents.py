@@ -4,11 +4,12 @@ Zero direct IPC:
 - BuilderAgent (qor-builder) signs a build handoff receipt, stores the raw JSON artifact
   in Meko via artifact_put, and records the handoff summary via memory_add.
 - ReviewerAgent (qor-reviewer) discovers the handoff exclusively via Meko memory_search,
+  queries Meko Knowledge Base for live release policy rules via knowledgebase_search,
   fetches the Builder artifact via artifact_get, checks signature & policy rules, signs an
   independent Reviewer verdict receipt, and writes its verdict back to Meko.
-- ReleaseGateAgent (qor-gate) queries Meko for Builder, Reviewer, and institutional veto
-  memories, fetches both artifacts by hash, and enforces 5 fail-closed checks before
-  issuing PROMOTE or FAIL_CLOSED_BLOCK.
+- ReleaseGateAgent (qor-gate) queries Meko for Builder, Reviewer, institutional veto
+  memories, and Knowledge Base policy chunks, fetches both artifacts by hash, and enforces
+  5 fail-closed checks before issuing PROMOTE or FAIL_CLOSED_BLOCK.
 """
 
 from __future__ import annotations
@@ -21,7 +22,14 @@ from qorhub_meko.meko_client import MekoError
 from qorhub_meko.receipts import AgentKeypair, ReceiptEngine
 
 
-ALLOWED_LICENSES = {"MIT", "Apache-2.0", "BSD-3-Clause", "BSD-2-Clause"}
+ALLOWED_LICENSES = {
+    "MIT",
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "BSD-2-Clause",
+    "Unicode-3.0",
+    "Apache-2.0 WITH LLVM-exception",
+}
 
 
 @dataclass
@@ -45,6 +53,30 @@ def _extract_memory_id(mem_add_res: dict[str, Any]) -> str | None:
     if isinstance(results, list) and results:
         return results[0].get("id")
     return mem_add_res.get("id")
+
+
+def _format_kb_citations(kb_res: dict[str, Any], *, retrieved_by: str) -> list[dict[str, Any]]:
+    citations: list[dict[str, Any]] = []
+    for row in kb_res.get("results") or []:
+        if not isinstance(row, dict):
+            continue
+        raw_text = str(row.get("chunk_text") or row.get("text") or "").strip()
+        first_line = raw_text.splitlines()[0] if raw_text else "QorHub Release Policy"
+        section = first_line.replace("Section:", "").strip()
+        body_lines = [ln.strip() for ln in raw_text.splitlines()[1:] if ln.strip()]
+        excerpt = " ".join(body_lines)[:260] if body_lines else raw_text[:260]
+        citations.append(
+            {
+                "id": row.get("id"),
+                "document_id": row.get("document_id"),
+                "section": section,
+                "excerpt": excerpt,
+                "rerank_score": round(float(row.get("rerank_score", 0.0)), 4),
+                "match_type": row.get("match_type") or "semantic",
+                "retrieved_by": retrieved_by,
+            }
+        )
+    return citations
 
 
 def _find_matching_memory(
@@ -87,7 +119,6 @@ def _find_matching_memory(
         if _matches(item, text, meta):
             return item
 
-    # Secondary lookup via memory_get_all in case vector ranking deferred a brand-new row
     all_res = meko.memory_get_all(
         conversation_id=conversation_id,
         agent_id=agent_id,
@@ -139,8 +170,9 @@ class BuilderAgent:
         test_count: int,
         license_name: str,
         dependencies: list[str],
+        pr_title: str | None = None,
     ) -> dict[str, Any]:
-        payload = {
+        payload: dict[str, Any] = {
             "run_tag": run_tag,
             "repo": repo,
             "pr_number": pr_number,
@@ -150,6 +182,8 @@ class BuilderAgent:
             "license": license_name,
             "dependencies": dependencies,
         }
+        if pr_title:
+            payload["pr_title"] = pr_title
         envelope, raw_bytes, local_hash = self.receipts.sign_receipt(
             receipt_type="builder_handoff",
             signer=self.keypair,
@@ -211,7 +245,16 @@ class ReviewerAgent:
         commit_sha: str,
         signing_key_override: AgentKeypair | None = None,
     ) -> dict[str, Any]:
-        # Discover Builder handoff exclusively from Meko
+        # 1. Retrieve live release policy chunks from Meko Knowledge Base
+        kb_res = self.meko.knowledgebase_search(
+            query="QorHub Release Gate Policy Independent Reviewer Verdict License Allowlist Builder Receipt",
+            conversation_id=conversation_id,
+            agent_id=self.agent_id,
+            limit=2,
+        )
+        kb_citations = _format_kb_citations(kb_res, retrieved_by=self.agent_id)
+
+        # 2. Discover Builder handoff exclusively from Meko
         builder_mem = _find_matching_memory(
             self.meko,
             conversation_id=conversation_id,
@@ -256,7 +299,7 @@ class ReviewerAgent:
             verdict = "PASS"
             findings.append(
                 f"Builder signature checked; {builder_payload.get('test_count')} tests passing; "
-                f"license {builder_payload.get('license')} permitted."
+                f"license {builder_payload.get('license')} permitted per Meko KB policy."
             )
 
         signer = signing_key_override or self.keypair
@@ -267,6 +310,7 @@ class ReviewerAgent:
             "verdict": verdict,
             "test_count": int(builder_payload.get("test_count", 0)),
             "findings": findings,
+            "policy_chunks_consulted": [c["id"] for c in kb_citations if c.get("id")],
         }
         envelope, rev_bytes, local_hash = self.receipts.sign_receipt(
             receipt_type="reviewer_verdict",
@@ -310,6 +354,7 @@ class ReviewerAgent:
             "receipt": envelope,
             "memory_text": memory_text,
             "signer_seat": signer.seat_id,
+            "kb_citations": kb_citations,
         }
 
 
@@ -331,6 +376,15 @@ class ReleaseGateAgent:
         commit_sha: str,
     ) -> dict[str, Any]:
         checks: list[GateCheckResult] = []
+
+        # 0. Retrieve live Fail-Closed Release Policy chunks from Meko Knowledge Base
+        kb_res = self.meko.knowledgebase_search(
+            query="QorHub Fail-Closed Release Gate Policy Distinct Signers Memory Consistency Institutional Revocation",
+            conversation_id=conversation_id,
+            agent_id=self.agent_id,
+            limit=3,
+        )
+        kb_citations = _format_kb_citations(kb_res, retrieved_by=self.agent_id)
 
         # 1. Discover Builder handoff memory & check Builder artifact
         builder_mem = _find_matching_memory(
@@ -499,7 +553,7 @@ class ReleaseGateAgent:
                     name="distinct_signers",
                     label="3. Distinct Cryptographic Signers",
                     passed=True,
-                    detail=f"Builder key ({b_pub[:10]}...) != Reviewer key ({r_pub[:10]}...).",
+                    detail=f"Builder key ({b_pub[:20]}...) != Reviewer key ({r_pub[:20]}...).",
                 )
             )
         elif b_pub and r_pub and b_pub == r_pub:
@@ -508,7 +562,7 @@ class ReleaseGateAgent:
                     name="distinct_signers",
                     label="3. Distinct Cryptographic Signers",
                     passed=False,
-                    detail=f"Self-signing detected: Builder and Reviewer share public key {b_pub[:12]}...!",
+                    detail=f"Self-signing detected: Builder and Reviewer share key {b_pub[:24]}...!",
                 )
             )
         else:
@@ -602,7 +656,6 @@ class ReleaseGateAgent:
             seen_ids.add(rid)
             text = str(row.get("memory") or row.get("data") or row.get("content") or "")
             meta = row.get("metadata") or {}
-            # Ignore regular handoff/verdict/gate logs (whose run_tag may mention a scenario name)
             if text.startswith(("BUILDER_HANDOFF", "REVIEWER_VERDICT", "GATE_DECISION")):
                 continue
             upper = text.upper()
@@ -650,6 +703,7 @@ class ReleaseGateAgent:
             "decision": decision,
             "builder_artifact_hash": builder_artifact_hash,
             "reviewer_artifact_hash": reviewer_artifact_hash,
+            "policy_chunks_consulted": [c["id"] for c in kb_citations if c.get("id")],
             "checks": [c.to_dict() for c in checks],
         }
         gate_env, gate_bytes, local_hash = self.receipts.sign_receipt(
@@ -696,4 +750,5 @@ class ReleaseGateAgent:
             "receipt": gate_env,
             "builder_receipt": builder_env,
             "reviewer_receipt": reviewer_env,
+            "kb_citations": kb_citations,
         }

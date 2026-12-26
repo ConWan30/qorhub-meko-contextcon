@@ -4,46 +4,48 @@
 
 Multi-agent software workflows fail in subtle ways when agents rely on unsigned chat text or ad-hoc shared memory: a forged `PASS` note can sneak past a release check, a builder can self-sign its own review, or a team can forget a security advisory recorded in a previous session.
 
-**QorHub × Meko** pairs **Meko Cloud's persistent shared datapack (MCP)** with **QorHub's cryptographically signed `qor-receipt/v0` artifacts** and a **fail-closed Release Gate**. Three independent agents coordinate with **zero direct IPC** — every handoff travels exclusively through Meko memories and content-addressed artifacts, and promotion is blocked unless all five cryptographic and collective-memory checks pass.
+**QorHub × Meko** exercises **all four Meko Cloud primitives** alongside **QorHub's FIPS 204 ML-DSA-65 signed `qor-receipt/v0` artifacts** and a **fail-closed Release Gate**. Three independent agents coordinate with **zero direct IPC** — every handoff, policy lookup, and institutional revocation travels exclusively through Meko Cloud MCP.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    B[qor-builder<br/>Distinct Keypair] -->|artifact_put + memory_add| M[(Meko Cloud Datapack<br/>qorhub-audit-memory)]
-    M -->|memory_search + artifact_get| R[qor-reviewer<br/>Distinct Keypair]
+    B[qor-builder<br/>ML-DSA-65 Seat Key] -->|artifact_put + memory_add| M[(Meko Cloud Datapack<br/>qorhub-audit-memory)]
+    KB[(Meko Knowledge Base<br/>qorhub-release-policy.md)] -->|knowledgebase_search| R[qor-reviewer<br/>ML-DSA-65 Seat Key]
+    KB -->|knowledgebase_search| G[qor-gate<br/>5 Fail-Closed Checks]
+    M -->|memory_search + artifact_get| R
     R -->|artifact_put + memory_add| M
-    P[Prior Session Advisory<br/>BLOCKED_DEPENDENCY] -.->|memory_add| M
-    M -->|memory_search + context_search + artifact_get| G[qor-gate<br/>5 Fail-Closed Checks]
+    P[Prior Session Advisory<br/>BLOCKED_DEPENDENCY] -.->|memory_add + memory_promote| M
+    M -->|memory_search + context_search + artifact_get| G
     G -->|PROMOTE or FAIL_CLOSED_BLOCK<br/>artifact_put + memory_add| M
 ```
+
+## Full Meko Cloud Stack Coverage
+
+Works over Meko Cloud MCP (`https://mcp.mekodata.ai/mcp`, JSON-RPC 2.0 over Streamable HTTP):
+
+1. **Shared & Promoted Memory:** `memory_add`, `memory_search`, `memory_get_all`, and `memory_promote` (institutional revocation advisories promoted into collective memory).
+2. **Knowledge Base RAG:** `docs/qorhub-release-policy.md` indexed in Meko's Knowledge Base (`knowledgebase_upload_document`, `knowledgebase_document_status`, `knowledgebase_search`, and `context_search`), retrieved live by both `qor-reviewer` and `qor-gate` on every run.
+3. **Content-Addressed Artifacts:** `artifact_put` / `artifact_get` storing immutable SHA-256-addressed `qor-receipt/v0` JSON envelopes.
+4. **Conversation & Decision Traces:** `conversation_create` isolating per-session and cross-session audit traces.
 
 ## Five Fail-Closed Release Gate Checks
 
 1. **`builder_receipt_valid`**: Builder artifact exists in Meko (`artifact_get`), SHA-256 hash matches `artifact_hash`, cryptographic signature checks out, and `commit_sha` matches.
 2. **`reviewer_receipt_valid`**: Reviewer artifact exists in Meko (`artifact_get`), SHA-256 hash matches, signature checks out, `commit_sha` matches, and receipt verdict is `PASS`.
-3. **`distinct_signers`**: Builder public key `!=` Reviewer public key (blocks same-key self-signing).
+3. **`distinct_signers`**: Builder key thumbprint `!=` Reviewer key thumbprint (blocks same-key self-signing).
 4. **`memory_receipt_consistency`**: Meko memory claims (verdict, commit SHA, test count, artifact hash) match the signed receipt bytes (blocks altered-memory / prompt-injection attacks).
-5. **`no_institutional_veto`**: Queries Meko shared memory across prior sessions (`memory_search` + `context_search`) for any `REVOKED`, `VETO`, or `BLOCKED_DEPENDENCY` advisory matching the commit or dependencies.
+5. **`no_institutional_veto`**: Queries Meko collective memory across prior sessions (`memory_search` + `context_search`) for any `REVOKED`, `VETO`, or `BLOCKED_DEPENDENCY` advisory matching the commit or dependencies.
 
-## Four End-to-End Scenarios
+## Interactive Live Red-Team Playground & REST API
 
-| Scenario ID | What Happens | Expected Gate Decision |
-| --- | --- | --- |
-| `clean_handoff` | Builder, Reviewer, and Release Gate coordinate strictly via Meko with distinct keys and matching signed receipts | `PROMOTE` |
-| `altered_memory_attack` | Untrusted actor injects a forged `PASS` memory into Meko without a matching signed Reviewer artifact | `FAIL_CLOSED_BLOCK` |
-| `self_approval_attack` | Builder signs both Build and Review receipts with its own private key | `FAIL_CLOSED_BLOCK` |
-| `revoked_dependency_recall` | Prior session stored a `BLOCKED_DEPENDENCY` revocation in Meko; despite valid Builder + Reviewer signatures, Gate recalls it | `FAIL_CLOSED_BLOCK` |
+Judges can test custom PR handoffs and live attacks directly in the browser or via REST:
 
-## Meko Cloud MCP Tools Used
-
-Works over Meko Cloud MCP (`https://mcp.mekodata.ai/mcp`, JSON-RPC 2.0 over Streamable HTTP):
-
-- `conversation_create` — creates isolated session traces per scenario / advisory
-- `artifact_put` / `artifact_get` — stores and retrieves content-addressed signed `qor-receipt/v0` JSON bytes
-- `memory_add` — persists agent-scoped handoff, verdict, veto, and gate memories with structured metadata
-- `memory_search` / `memory_get_all` — discovers upstream handoffs and browses datapack state
-- `context_search` — recalls cross-session institutional advisories across Meko memory
+- `GET /api/health` — backend connection status, active `ML-DSA-65` signing mode, and `kb_ready` flag
+- `GET /api/kb` — live Meko Knowledge Base status and retrieved policy chunks from `qorhub-release-policy.md`
+- `POST /api/scenarios/{scenario_id}/run` — runs any of the 4 preset scenarios (`clean_handoff`, `altered_memory_attack`, `self_approval_attack`, `revoked_dependency_recall`)
+- `POST /api/playground/run` — runs a custom PR with selectable mode (`clean`, `altered_memory` with custom forged memory text, `self_approval`, or `revoked_dependency` with custom revoked package)
+- `GET /api/memories` — live Meko datapack memory browser (`memory_get_all` / `memory_search`)
 
 ## Cryptographic Receipt Layer
 

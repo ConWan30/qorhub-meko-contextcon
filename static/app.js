@@ -28,6 +28,24 @@ async function loadHealth() {
   document.getElementById("pill-mode").textContent = modeLabel;
   document.getElementById("pill-datapack").textContent = "Datapack: " + health.datapack_id.slice(0, 13) + "...";
   document.getElementById("pill-algo").textContent = "Receipts: " + health.algorithm;
+  const kbPill = document.getElementById("pill-kb");
+  kbPill.textContent = health.kb_ready ? "KB Policy: Indexed" : "KB Policy: Pending";
+  kbPill.className = "pill " + (health.kb_ready ? "pill-pass" : "pill-fail");
+}
+
+async function loadKBStatus() {
+  try {
+    const kb = await fetchJSON("/api/kb?limit=4");
+    const docId = kb.document_id ? kb.document_id.slice(0, 13) + "..." : "none";
+    document.getElementById("kb-doc-badge").textContent = kb.kb_ready
+      ? `Policy doc ${kb.filename} (${docId}) indexed`
+      : "Policy document not indexed";
+    document.getElementById("status-kb").textContent = kb.kb_ready
+      ? `${kb.chunks_count} live policy chunks retrieved`
+      : "No policy chunks found";
+  } catch (err) {
+    document.getElementById("status-kb").textContent = "KB lookup error";
+  }
 }
 
 async function loadScenarios() {
@@ -79,9 +97,36 @@ async function runScenario(scenarioId) {
   }
 }
 
+function updateStackTiles(coverage) {
+  if (!coverage) return;
+  const mem = coverage.shared_memory || {};
+  const kb = coverage.knowledge_base_rag || {};
+  const art = coverage.content_addressed_artifacts || {};
+  const tr = coverage.conversation_traces || {};
+
+  document.getElementById("tile-memory").classList.toggle("active-run", Boolean(mem.active));
+  document.getElementById("status-memory").textContent =
+    (mem.tools || []).join(", ") +
+    ((mem.promoted_memory_ids || []).length ? " (collective veto promoted)" : "");
+
+  document.getElementById("tile-kb").classList.toggle("active-run", Boolean(kb.active));
+  document.getElementById("status-kb").textContent =
+    `${kb.cited_chunks || 0} policy chunks cited via ${(kb.tools || []).join(", ")}`;
+
+  document.getElementById("tile-artifacts").classList.toggle("active-run", Boolean(art.active));
+  document.getElementById("status-artifacts").textContent =
+    `${art.count || 0} signed receipts via ${(art.tools || []).join(", ")}`;
+
+  document.getElementById("tile-traces").classList.toggle("active-run", Boolean(tr.active));
+  document.getElementById("status-traces").textContent =
+    `${(tr.conversation_ids || []).length} traced Meko session(s)`;
+}
+
 function renderRunResult(res) {
   const section = document.getElementById("result-section");
   section.hidden = false;
+
+  updateStackTiles(res.meko_stack_coverage);
 
   document.getElementById("result-scenario-id").textContent = "SCENARIO · " + res.scenario_id;
   document.getElementById("result-title").textContent = res.title;
@@ -98,6 +143,7 @@ function renderRunResult(res) {
     ["Conversation", res.conversation_id],
     ["Commit SHA", res.commit_sha],
     ["Signing", res.algorithm],
+    ["KB Citations", String((res.kb_citations || []).length)],
     ["Meko MCP Calls", String((res.mcp_trace || []).length)],
   ]
     .map(([k, v]) => `<span class="meta-chip"><strong>${esc(k)}:</strong> <code>${esc(v)}</code></span>`)
@@ -109,7 +155,7 @@ function renderRunResult(res) {
       const statusClass =
         lane.status === "PROMOTE" || lane.status === "SIGNED" || lane.status === "SIGNED PASS"
           ? "pill-pass"
-          : lane.status === "RECORDED"
+          : lane.status === "RECORDED" || lane.status === "PROMOTED VETO"
             ? "pill-violet"
             : "pill-fail";
       const tools = (lane.meko_tools || []).map((t) => `<code>${esc(t)}</code>`).join(", ");
@@ -150,7 +196,29 @@ function renderRunResult(res) {
     })
     .join("");
 
+  const kbBox = document.getElementById("kb-citations");
+  const cites = res.kb_citations || [];
+  if (!cites.length) {
+    kbBox.innerHTML = '<p class="muted">No Knowledge Base policy chunks returned for this run.</p>';
+  } else {
+    kbBox.innerHTML = cites
+      .map(
+        (c) => `
+          <div class="kb-item">
+            <div class="kb-item-top">
+              <span>${esc(c.section)}</span>
+              <span class="pill pill-violet">score ${esc(c.rerank_score)}</span>
+            </div>
+            <div class="kb-item-meta">Retrieved by <strong>${esc(c.retrieved_by)}</strong> · doc <code>${esc((c.document_id || "").slice(0, 12))}...</code></div>
+            <div>${esc(c.excerpt)}</div>
+          </div>
+        `
+      )
+      .join("");
+  }
+
   renderInspector();
+  section.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 function renderInspector() {
@@ -206,6 +274,57 @@ async function loadMemories() {
   }
 }
 
+function syncPlaygroundFields() {
+  const mode = document.getElementById("pg-attack-mode").value;
+  document.getElementById("pg-forged-wrap").hidden = mode !== "altered_memory";
+  document.getElementById("pg-revoked-wrap").hidden = mode !== "revoked_dependency";
+}
+
+document.getElementById("pg-attack-mode").addEventListener("change", syncPlaygroundFields);
+
+document.getElementById("playground-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const btn = document.getElementById("pg-submit-btn");
+  const msg = document.getElementById("pg-status-msg");
+  const depsRaw = document.getElementById("pg-deps").value;
+  const dependencies = depsRaw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const payload = {
+    pr_title: document.getElementById("pg-pr-title").value.trim(),
+    commit_sha: document.getElementById("pg-commit-sha").value.trim() || null,
+    diff_summary: document.getElementById("pg-diff-summary").value.trim(),
+    dependencies: dependencies.length ? dependencies : ["fastapi==0.168.5", "httpx==0.29.0"],
+    attack_mode: document.getElementById("pg-attack-mode").value,
+    forged_memory_text: document.getElementById("pg-forged-text").value.trim(),
+    revoked_dependency: document.getElementById("pg-revoked-dep").value.trim(),
+  };
+
+  btn.disabled = true;
+  btn.textContent = "Running on Meko Cloud...";
+  msg.textContent = "Executing multi-agent handoff, KB policy RAG, and ML-DSA-65 checks...";
+  try {
+    const result = await fetchJSON("/api/playground/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    state.activeScenarioId = null;
+    state.lastRun = result;
+    renderScenarioGrid(null);
+    renderRunResult(result);
+    loadMemories();
+    msg.textContent = `Completed: ${result.actual_decision} (${(result.kb_citations || []).length} KB citations, ${(result.mcp_trace || []).length} Meko MCP calls).`;
+  } catch (err) {
+    msg.textContent = "Error: " + err.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Run Red-Team Test Against Meko";
+  }
+});
+
 document.getElementById("inspector-tabs").addEventListener("click", (ev) => {
   const btn = ev.target.closest("button[data-tab]");
   if (!btn) return;
@@ -227,6 +346,7 @@ document.getElementById("btn-refresh-memories").addEventListener("click", () => 
 });
 
 (async function init() {
-  await Promise.all([loadHealth(), loadScenarios()]);
+  syncPlaygroundFields();
+  await Promise.all([loadHealth(), loadKBStatus(), loadScenarios()]);
   await loadMemories();
 })();
